@@ -2,7 +2,6 @@ use actix_web::HttpResponse;
 use actix_web::web;
 use chrono::Utc;
 use sqlx::PgPool;
-use tracing::Instrument;
 use uuid::Uuid;
 #[derive(serde::Deserialize)]
 pub struct FormData {
@@ -10,13 +9,30 @@ pub struct FormData {
     name: String,
 }
 
+#[tracing::instrument(
+    name = "Adding new subscriber",
+    skip(form, pool),
+    fields(
+        id = %sqlx::types::Uuid::from_bytes(*Uuid::new_v4().as_bytes()), 
+        email= %form.email,
+        name=%form.name
+    )
+)]
 pub async fn subscribe(form: web::Form<FormData>, pool: web::Data<PgPool>) -> HttpResponse {
-    let id = sqlx::types::Uuid::from_bytes(*Uuid::new_v4().as_bytes());
-    let span = tracing::info_span!("Adding subscriber.", %id, email = %form.email, name=%form.name);
-    let _span_guard = span.enter();
+    match insert_subscriber(&pool, &form).await {
+        Ok(_) => HttpResponse::Ok().finish(),
+        Err(_) => HttpResponse::InternalServerError().finish()
+    }
+}
 
-    let query_span = tracing::info_span!(" Saving new subscriber details in the database.");
-    match sqlx::query!(
+#[tracing::instrument(
+    name = "Saving new subscriber details in the database",
+    skip(form, pool)
+)]
+pub async fn insert_subscriber(pool: &PgPool, form: &FormData) -> Result<(), sqlx::Error> {
+let id = sqlx::types::Uuid::from_bytes(*Uuid::new_v4().as_bytes());
+
+sqlx::query!(
         "
     INSERT INTO subscriptions (id, email, name, subscribed_at)
     VALUES ($1, $2, $3, $4)
@@ -26,17 +42,11 @@ pub async fn subscribe(form: web::Form<FormData>, pool: web::Data<PgPool>) -> Ht
         form.name,
         Utc::now()
     )
-    .execute(pool.get_ref())
-    .instrument(query_span)
+    .execute(pool)
     .await
-    {
-        Ok(_) => {
-            tracing::info!("Request_id {} - New subscriber details have been saved", id);
-            HttpResponse::Ok().finish()
-        }
-        Err(e) => {
-            tracing::error!("Request_id {} - Failed to execute query: {:?}", id, e);
-            HttpResponse::InternalServerError().finish()
-        }
-    }
+    .map_err(|e| {
+tracing::error!(" Failed to execute query: {:?}", e);
+e
+        })?;
+    Ok(())
 }
