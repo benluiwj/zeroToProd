@@ -2,6 +2,7 @@ use actix_web::HttpResponse;
 use actix_web::web;
 use chrono::Utc;
 use sqlx::PgPool;
+use tracing::Instrument;
 use uuid::Uuid;
 #[derive(serde::Deserialize)]
 pub struct FormData {
@@ -13,16 +14,8 @@ pub async fn subscribe(form: web::Form<FormData>, pool: web::Data<PgPool>) -> Ht
     let id = sqlx::types::Uuid::from_bytes(*Uuid::new_v4().as_bytes());
     let span = tracing::info_span!("Adding subscriber.", %id, email = %form.email, name=%form.name);
     let _span_guard = span.enter();
-    tracing::info!(
-        "Request_id {} - Adding '{}' '{}' as a new subscriber.",
-        id,
-        form.email,
-        form.name
-    );
-    tracing::info!(
-        "Request_id {} - Saving new subscriber details in the database.",
-        id
-    );
+
+    let query_span = tracing::info_span!(" Saving new subscriber details in the database.");
     match sqlx::query!(
         "
     INSERT INTO subscriptions (id, email, name, subscribed_at)
@@ -34,6 +27,7 @@ pub async fn subscribe(form: web::Form<FormData>, pool: web::Data<PgPool>) -> Ht
         Utc::now()
     )
     .execute(pool.get_ref())
+    .instrument(query_span)
     .await
     {
         Ok(_) => {
